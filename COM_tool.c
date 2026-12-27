@@ -522,18 +522,26 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR pCmdLine, int nCmdShow) {
     const wchar_t CLASS_NAME[] = L"ArtWatUtilityClass";
-    WNDCLASSW wc = {0};
+
+    // Иконка окна/панели задач из ресурса.
+    // ВАЖНО: shell (проводник) и загрузчик берут ПЕРВУЮ иконку exe по ID, а не IDI_ICON1=101,
+    // поэтому грузим её по MAKEINTRESOURCE(1) — так же, как это делает Windows для файла .exe.
+    // Используем WNDCLASSEXW (не WNDCLASSW), чтобы задать ещё и hIconSm (маленькую иконку).
+    HICON hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(1));
+    if (!hIcon)
+        hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(IDI_ICON1));
+
+    WNDCLASSEXW wc = {0};
+    wc.cbSize        = sizeof(wc);
     wc.lpfnWndProc   = WindowProc;
     wc.hInstance     = hInstance;
     wc.lpszClassName = CLASS_NAME;
     wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+    wc.hIcon         = hIcon;   // большая иконка (Alt+Tab, панель задач)
+    wc.hIconSm       = hIcon;   // маленькая иконка (заголовок окна)
 
-    // Иконка окна/панели задач из ресурса
-    wc.hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(IDI_ICON1));
-    //wc.hIconSm = wc.hIcon;
-
-    RegisterClassW(&wc);
+    RegisterClassExW(&wc);
 
     RECT rc = {0, 0, WINDOW_W, WINDOW_H};
     AdjustWindowRect(&rc, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
@@ -546,8 +554,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR pCmdLine
         NULL, NULL, hInstance, NULL
     );
 
-    // Явно ставим иконки окну (big + small)
-    HICON hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(IDI_ICON1));
+    // Явно ставим иконки окну (big + small) — берём ту же, что и для класса
     SendMessageW(hwnd, WM_SETICON, ICON_BIG,   (LPARAM)hIcon);
     SendMessageW(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)hIcon);
 

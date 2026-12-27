@@ -1,3 +1,39 @@
+#include <windows.h>
 #include "resource.h"
 
+// Иконка приложения (RT_GROUP_ICON) — используется Windows для exe в проводнике
 IDI_ICON1 ICON "ArtWat_icon.ico"
+
+// Манифест: включаем comctl32 v6, чтобы иконка корректно отображалась
+// в диалогах common controls и на панели задач (а также modern-вид контролов)
+1 14 "app.manifest"
+
+// Версионный ресурс (в проводнике на вкладке "Подробно" будет видно название/версию)
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION     2,6,0,0
+PRODUCTVERSION  2,6,0,0
+FILEFLAGS       0
+FILEFLAGSMASK   0x3F
+FILEOS          VOS_NT_WINDOWS32
+FILETYPE        VFT_APP
+FILESUBTYPE     VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0" // U.S. English, Unicode
+        BEGIN
+            VALUE "CompanyName",      "ArtWat"
+            VALUE "FileDescription",  "ArtWat Control Utility"
+            VALUE "FileVersion",      "2.6.0.0"
+            VALUE "InternalName",     "COM_tool"
+            VALUE "LegalCopyright",   "Copyright (C) 2026 ArtWat"
+            VALUE "OriginalFilename", "COM_tool.exe"
+            VALUE "ProductName",      "ArtWat Control Utility"
+            VALUE "ProductVersion",   "2.6.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

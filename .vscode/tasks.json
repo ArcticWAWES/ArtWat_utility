@@ -4,7 +4,7 @@
         {
             "label": "Build and Run COM_tool",
             "type": "shell",
-            "command": "C:\\Users\\MECHREVO\\AppData\\Local\\Microsoft\\WinGet\\Packages\\BrechtSanders.WinLibs.POSIX.UCRT_Microsoft.Winget.Source_8wekyb3d8bbwe\\mingw64\\bin\\windres.exe app.rc -O coff -o app.res; gcc COM_tool.c app.res -O2 -mwindows -municode -o COM_tool.exe; if ($?) { Start-Process .\\COM_tool.exe }",
+            "command": "C:\\Users\\MECHREVO\\AppData\\Local\\Microsoft\\WinGet\\Packages\\BrechtSanders.WinLibs.POSIX.UCRT_Microsoft.Winget.Source_8wekyb3d8bbwe\\mingw64\\bin\\windres.exe app.rc -O coff -o app.res; gcc COM_tool.c app.res -O2 -mwindows -municode -o COM_tool.exe -lcomctl32 -lgdi32 -lcomdlg32; if ($?) { Start-Process .\\COM_tool.exe }",
             "options": {
                 "cwd": "${workspaceFolder}"
             },

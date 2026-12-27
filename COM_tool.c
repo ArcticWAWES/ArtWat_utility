@@ -6,9 +6,18 @@
 #endif
 
 #include <windows.h>
+#include <commctrl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "resource.h"
+
+#ifdef _MSC_VER
+#pragma comment(lib, "comctl32.lib")
+#endif
+
+// Версия приложения — единственное место, где она задаётся
+#define APP_VERSION L"2.6"
 
 // ID элементов управления
 #define ID_COMBO_PORT     101
@@ -31,6 +40,7 @@
 #define ID_BTN_SEND       302
 #define ID_BTN_CLEAR_LOG  303
 #define ID_EDIT_LOG       304
+#define ID_BTN_SAVE_LOG   305
 
 #define TIMER_READ_SERIAL 1
 
@@ -41,7 +51,10 @@
 
 HANDLE hSerial = INVALID_HANDLE_VALUE;
 HWND hComboPort, hBtnConnect, hBtnRefresh, hBtnLogin;
-HWND hEditCustom, hEditLog;
+HWND hEditCustom, hEditLog, hBtnSaveLog;
+HWND g_hWndMain  = NULL;   // главное окно (для тултипов и точечной перерисовки)
+HWND g_hTooltip  = NULL;
+BOOL g_loggedIn  = FALSE;
 
 BOOL g_connected = FALSE;
 wchar_t g_portName[16] = L"—";
@@ -81,13 +94,128 @@ void AppendLogUtf8(const char* utf8Text) {
         }
         SendMessageW(hEditLog, EM_SETSEL, (WPARAM)len, (LPARAM)len);
         SendMessageW(hEditLog, EM_REPLACESEL, FALSE, (LPARAM)wNorm);
+        // Автоскролл журнала вниз
+        SendMessageW(hEditLog, WM_VSCROLL, SB_BOTTOM, 0);
         free(wNorm);
     }
     free(wBuf);
 }
 
 void UpdateRightPanel(HWND hwnd) {
-    InvalidateRect(hwnd, NULL, FALSE);
+    // Перерисовываем только фиолетовую панель, а не всё окно —
+    // иначе контролы слева "мерцают" на каждом обновлении счётчиков
+    if (!hwnd) return;
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    RECT rPanel = { PANEL_WIDTH, 0, rc.right, rc.bottom };
+    InvalidateRect(hwnd, &rPanel, FALSE);
+}
+
+// -------- Состояние подключения / управление кнопками --------
+// Кнопки управления активны только после подключения к порту
+void SetControlsEnabled(BOOL enable) {
+    const int ids[] = {
+        ID_BTN_LOGIN,
+        ID_BTN_PUMP_ON,  ID_BTN_PUMP_OFF,
+        ID_BTN_LIGHT_ON, ID_BTN_LIGHT_OFF, ID_BTN_RELAY_TEST,
+        ID_BTN_PARAMS,   ID_BTN_SAVE, ID_BTN_CONFIG,
+        ID_BTN_REBOOT,   ID_BTN_RESET, ID_BTN_SEND
+    };
+    for (size_t i = 0; i < sizeof(ids) / sizeof(ids[0]); i++) {
+        HWND h = GetDlgItem(g_hWndMain, ids[i]);
+        if (h) EnableWindow(h, enable);
+    }
+}
+
+// -------- Тултипы (подсказки наведения) --------
+void AddTip(int id, const wchar_t* text) {
+    if (!g_hTooltip) return;
+    TOOLINFOW ti = {0};
+    ti.cbSize     = sizeof(ti);
+    ti.uFlags     = TTF_SUBCLASS | TTF_IDISHWND;
+    ti.hwnd       = g_hWndMain;
+    ti.uId        = (UINT_PTR)GetDlgItem(g_hWndMain, id);
+    ti.lpszText   = (LPWSTR)text;
+    SendMessageW(g_hTooltip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+}
+
+void CreateTooltips() {
+    g_hTooltip = CreateWindowExW(WS_EX_TOOLWINDOW, TOOLTIPS_CLASSW, NULL,
+        WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+        CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+        g_hWndMain, NULL, NULL, NULL);
+    if (!g_hTooltip) return;
+    SetWindowPos(g_hTooltip, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    SendMessageW(g_hTooltip, TTM_SETDELAYTIME, TTDT_INITIAL, 300);
+    SendMessageW(g_hTooltip, TTM_SETDELAYTIME, TTDT_AUTOPOP, 8000);
+
+    AddTip(ID_BTN_REFRESH,    L"Обновить список COM-портов");
+    AddTip(ID_BTN_CONNECT,    L"Открыть или закрыть выбранный последовательный порт (115200, 8N1)");
+    AddTip(ID_BTN_LOGIN,      L"Отправить команду авторизации администратора");
+    AddTip(ID_BTN_SEND,       L"Отправить введённую команду как есть (или нажмите Enter в поле)");
+    AddTip(ID_BTN_CLEAR_LOG,  L"Очистить окно журнала");
+    AddTip(ID_BTN_SAVE_LOG,   L"Сохранить журнал в текстовый файл (UTF-8)");
+    AddTip(ID_BTN_PUMP_ON,    L"Включить насос (команда /pump_on)");
+    AddTip(ID_BTN_PUMP_OFF,   L"Выключить насос (команда /pump_off)");
+    AddTip(ID_BTN_LIGHT_ON,   L"Включить подсветку (команда /light_on)");
+    AddTip(ID_BTN_LIGHT_OFF,  L"Выключить подсветку (команда /light_off)");
+    AddTip(ID_BTN_RELAY_TEST, L"Циклический тест реле в течение 10 секунд");
+    AddTip(ID_BTN_PARAMS,     L"Запросить текущий статус и параметры устройства");
+    AddTip(ID_BTN_SAVE,       L"Сохранить параметры в энергонезависимую память");
+    AddTip(ID_BTN_CONFIG,     L"Перевести устройство в режим точки доступа Wi-Fi для настройки");
+    AddTip(ID_BTN_REBOOT,     L"Перезагрузить устройство");
+    AddTip(ID_BTN_RESET,      L"Сброс настроек Wi-Fi, VK и расписаний до заводских (с подтверждением)");
+}
+
+// Сохранение журнала в файл
+void SaveLogFile(HWND hwnd) {
+    int len = GetWindowTextLengthW(hEditLog);
+    if (len == 0) {
+        MessageBoxW(hwnd, L"Журнал пуст — сохранять нечего.", L"Сохранение журнала", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    wchar_t* buf = (wchar_t*)malloc(((size_t)len + 1) * sizeof(wchar_t));
+    if (!buf) return;
+    GetWindowTextW(hEditLog, buf, len + 1);
+
+    OPENFILENAMEW ofn = {0};
+    wchar_t file[MAX_PATH] = L"artwat_log.txt";
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner   = hwnd;
+    ofn.lpstrFilter = L"Текстовые файлы (*.txt)\0*.txt\0Все файлы (*.*)\0*.*\0";
+    ofn.lpstrFile   = file;
+    ofn.nMaxFile    = MAX_PATH;
+    ofn.lpstrDefExt = L"txt";
+    ofn.Flags       = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+    if (GetSaveFileNameW(&ofn)) {
+        HANDLE hFile = CreateFileW(file, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hFile != INVALID_HANDLE_VALUE) {
+            int uLen = WideCharToMultiByte(CP_UTF8, 0, buf, -1, NULL, 0, NULL, NULL);
+            char* utf8 = (char*)malloc((size_t)uLen);
+            DWORD bw = 0;
+            if (utf8) {
+                WriteFile(hFile, "\xEF\xBB\xBF", 3, &bw, NULL); // UTF-8 BOM, чтобы Notepad корректно открыл кириллицу
+                WideCharToMultiByte(CP_UTF8, 0, buf, -1, utf8, uLen, NULL, NULL);
+                WriteFile(hFile, utf8, (DWORD)(uLen - 1), &bw, NULL);
+                free(utf8);
+            }
+            CloseHandle(hFile);
+        } else {
+            MessageBoxW(hwnd, L"Не удалось записать файл.", L"Ошибка", MB_OK | MB_ICONERROR);
+        }
+    }
+    free(buf);
+}
+
+// Подкласс поля ручного ввода: Enter отправляет команду
+WNDPROC g_oldEditProc = NULL;
+LRESULT CALLBACK EditSubProc(HWND hwndE, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_CHAR && wp == VK_RETURN) {
+        HWND hMain = GetParent(hwndE);
+        if (hMain) SendMessageW(hMain, WM_COMMAND, MAKEWPARAM(ID_BTN_SEND, 0), 0);
+        return 0;
+    }
+    return CallWindowProcW(g_oldEditProc, hwndE, msg, wp, lp);
 }
 
 // -------- Отправка --------
@@ -140,6 +268,8 @@ void DisconnectPort(HWND hwnd) {
     SetWindowTextW(hBtnConnect, L"Подключиться");
     EnableWindow(hComboPort, TRUE);
     EnableWindow(hBtnRefresh, TRUE);
+    g_loggedIn = FALSE;
+    SetControlsEnabled(FALSE);   // управление доступно только с подключённым портом
     AppendLogUtf8("[Локально] Порт закрыт.\n");
     UpdateRightPanel(hwnd);
 }
@@ -190,6 +320,8 @@ void ConnectPort(HWND hwnd) {
     SetWindowTextW(hBtnConnect, L"Отключиться");
     EnableWindow(hComboPort, FALSE);
     EnableWindow(hBtnRefresh, FALSE);
+    g_loggedIn = TRUE;               // при подключении сразу уходит авторизация
+    SetControlsEnabled(TRUE);        // разблокируем кнопки управления
 
     char msg[64];
     char portAnsi[16];
@@ -347,7 +479,7 @@ void PaintRightPanel(HDC hdc, RECT* panelRect) {
     DrawTextW(hdc, buf, -1, &rTx, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     RECT rVer = { left, panelRect->bottom - 24, panelRect->right, panelRect->bottom - 6 };
-    DrawTextW(hdc, L"ArtWat Control Utility v2.6", -1, &rVer, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(hdc, L"ArtWat Control Utility v" APP_VERSION, -1, &rVer, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
     SelectObject(hdc, hOldFont);
     DeleteObject(hSmall);
@@ -357,6 +489,9 @@ void PaintRightPanel(HDC hdc, RECT* panelRect) {
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
     switch (uMsg) {
         case WM_CREATE: {
+            g_hWndMain = hwnd;
+            INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_BAR_CLASSES };
+            InitCommonControlsEx(&icc);
             int x0 = 12;
 
             CreateWindowW(L"BUTTON", L"Подключение", WS_VISIBLE | WS_CHILD | BS_GROUPBOX,
@@ -373,7 +508,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
                 x0 + 302, 26, 125, 24, hwnd, (HMENU)ID_BTN_LOGIN, NULL, NULL);
 
             CreateWindowW(L"BUTTON", L"Ручной ввод команды", WS_VISIBLE | WS_CHILD | BS_GROUPBOX,
-                x0, 86, PANEL_WIDTH - 24, 56, hwnd, NULL, NULL, NULL);
+                x0, 86, PANEL_WIDTH - 24, 76, hwnd, NULL, NULL, NULL);
 
             CreateWindowW(L"STATIC", L"Команда:", WS_VISIBLE | WS_CHILD, x0 + 10, 108, 60, 20, hwnd, NULL, NULL, NULL);
             hEditCustom = CreateWindowW(L"EDIT", L"", WS_VISIBLE | WS_CHILD | WS_BORDER | ES_AUTOHSCROLL,
@@ -382,11 +517,13 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
                 x0 + 296, 104, 78, 24, hwnd, (HMENU)ID_BTN_SEND, NULL, NULL);
             CreateWindowW(L"BUTTON", L"Очистить", WS_VISIBLE | WS_CHILD | BS_PUSHBUTTON,
                 x0 + 378, 104, 72, 24, hwnd, (HMENU)ID_BTN_CLEAR_LOG, NULL, NULL);
+            hBtnSaveLog = CreateWindowW(L"BUTTON", L"Сохранить журнал", WS_VISIBLE | WS_CHILD | BS_PUSHBUTTON,
+                x0 + 296, 132, 154, 22, hwnd, (HMENU)ID_BTN_SAVE_LOG, NULL, NULL);
 
             hEditLog = CreateWindowW(
                 L"EDIT", L"",
                 WS_VISIBLE | WS_CHILD | WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY,
-                x0, 148, PANEL_WIDTH - 24, 240,
+                x0, 166, PANEL_WIDTH - 24, 222,
                 hwnd, (HMENU)ID_EDIT_LOG, NULL, NULL
             );
 
@@ -422,6 +559,11 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
             HFONT hFont = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
             EnumChildWindows(hwnd, SetChildFont, (LPARAM)hFont);
 
+            CreateTooltips();
+            SetControlsEnabled(FALSE);   // кнопки активны только после подключения
+            // Enter в поле команды = нажатие "Отправить"
+            g_oldEditProc = (WNDPROC)SetWindowLongPtrW(hEditCustom, GWLP_WNDPROC, (LONG_PTR)EditSubProc);
+
             LoadLogo();
             RefreshComPorts();
             SetTimer(hwnd, TIMER_READ_SERIAL, 50, NULL);
@@ -454,7 +596,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
                     if (hSerial == INVALID_HANDLE_VALUE) ConnectPort(hwnd);
                     else DisconnectPort(hwnd);
                     break;
-                case ID_BTN_LOGIN: SendCommand("3468#2550"); break;
+                case ID_BTN_LOGIN:
+                    SendCommand("3468#2550");
+                    g_loggedIn = TRUE;
+                    break;
                 case ID_BTN_PUMP_ON:    SendCommand("/pump_on"); break;
                 case ID_BTN_PUMP_OFF:   SendCommand("/pump_off"); break;
                 case ID_BTN_LIGHT_ON:   SendCommand("/light_on"); break;
@@ -489,6 +634,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
                 case ID_BTN_CLEAR_LOG:
                     SetWindowTextW(hEditLog, L"");
                     break;
+                case ID_BTN_SAVE_LOG:
+                    SaveLogFile(hwnd);
+                    break;
             }
             return 0;
         }
@@ -510,7 +658,54 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
             return 0;
         }
 
+        case WM_SIZE: {
+            // Адаптивная раскладка: журнал растягивается, нижние группы прижимаются к низу
+            if (!hEditLog) break;
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            int x0 = 12, w = PANEL_WIDTH - 24;
+            const int sysTop = 502, sysH = 70, relayTop = 396, relayH = 100, logTop = 166;
+
+            int sysY = (rc.bottom - 12 - sysH > sysTop) ? rc.bottom - 12 - sysH : sysTop;
+            int delta = sysY - sysTop;
+            int relayY = relayTop + delta;
+
+            int logH = relayY - 8 - logTop;
+            if (logH < 60) logH = 60;
+            MoveWindow(hEditLog, x0, logTop, w, logH, TRUE);
+
+            const int relayIds[] = { ID_BTN_PUMP_ON, ID_BTN_PUMP_OFF, ID_BTN_RELAY_TEST,
+                                     ID_BTN_LIGHT_ON, ID_BTN_LIGHT_OFF, ID_BTN_PARAMS };
+            for (int i = 0; i < (int)(sizeof(relayIds)/sizeof(relayIds[0])); i++) {
+                HWND h = GetDlgItem(hwnd, relayIds[i]);
+                if (h) { RECT r; GetWindowRect(h, &r); MapWindowPoints(NULL, hwnd, (POINT*)&r, 2);
+                         MoveWindow(h, r.left, r.top + delta, r.right - r.left, r.bottom - r.top, TRUE); }
+            }
+            HWND hg = FindWindowExW(hwnd, NULL, L"BUTTON", L"Управление реле");
+            if (hg) MoveWindow(hg, x0, relayY, w, relayH, TRUE);
+
+            const int sysIds[] = { ID_BTN_SAVE, ID_BTN_CONFIG, ID_BTN_REBOOT, ID_BTN_RESET };
+            for (int i = 0; i < (int)(sizeof(sysIds)/sizeof(sysIds[0])); i++) {
+                HWND h = GetDlgItem(hwnd, sysIds[i]);
+                if (h) { RECT r; GetWindowRect(h, &r); MapWindowPoints(NULL, hwnd, (POINT*)&r, 2);
+                         MoveWindow(h, r.left, r.top + delta, r.right - r.left, r.bottom - r.top, TRUE); }
+            }
+            HWND hg2 = FindWindowExW(hwnd, NULL, L"BUTTON", L"Система и память");
+            if (hg2) MoveWindow(hg2, x0, sysY, w, sysH, TRUE);
+
+            UpdateRightPanel(hwnd);
+            return 0;
+        }
+
+        case WM_GETMINMAXINFO: {
+            MINMAXINFO* mmi = (MINMAXINFO*)lParam;
+            mmi->ptMinTrackSize.x = WINDOW_W;
+            mmi->ptMinTrackSize.y = 560;
+            return 0;
+        }
+
         case WM_DESTROY:
+            if (g_hTooltip) { DestroyWindow(g_hTooltip); g_hTooltip = NULL; }
             KillTimer(hwnd, TIMER_READ_SERIAL);
             if (hSerial != INVALID_HANDLE_VALUE) CloseHandle(hSerial);
             if (g_logoBmp) DeleteObject(g_logoBmp);
@@ -521,6 +716,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
 }
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR pCmdLine, int nCmdShow) {
+    (void)hPrevInstance; (void)pCmdLine;
     const wchar_t CLASS_NAME[] = L"ArtWatUtilityClass";
 
     // Иконка окна/панели задач из ресурса.
@@ -544,11 +740,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR pCmdLine
     RegisterClassExW(&wc);
 
     RECT rc = {0, 0, WINDOW_W, WINDOW_H};
-    AdjustWindowRect(&rc, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
+    // Окно можно менять по высоте: журнал растягивается в WM_SIZE
+    DWORD dwStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_THICKFRAME;
+    AdjustWindowRect(&rc, dwStyle, FALSE);
 
     HWND hwnd = CreateWindowExW(
-        0, CLASS_NAME, L"ArtWat Control Utility (v2.6)",
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+        0, CLASS_NAME, L"ArtWat Control Utility (v" APP_VERSION L")",
+        dwStyle,
         CW_USEDEFAULT, CW_USEDEFAULT,
         rc.right - rc.left, rc.bottom - rc.top,
         NULL, NULL, hInstance, NULL
